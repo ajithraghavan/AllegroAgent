@@ -126,6 +126,7 @@ Notes:
 
 - `history()` returns a deep copy, so mutating the returned list never affects the agent.
 - `history` is validated on construction. Each item must be a dict with `role` (one of `"user"`, `"assistant"`, `"tool"`) and `content` (str). Malformed payloads raise `InvalidHistoryError`.
+- Each tool result is linked to the call that produced it: entries in an assistant message's `tool_calls` carry an `id` (generated if the provider doesn't supply one), and the matching `"tool"` message carries it as `tool_call_id`, plus the tool's name as `tool_name`.
 - The `"system"` role is **not** stored in history — system prompts continue to flow through the existing `system_prompt` kwarg, which the caller re-supplies (or omits) when constructing the resumed agent.
 - The framework owns no I/O. Use JSON, a database, Redis, or anything else — it's just a list of plain dicts.
 

@@ -1,5 +1,6 @@
 import copy
 import json
+import uuid
 
 from ._client import _Client
 from .exceptions import InvalidHistoryError
@@ -98,17 +99,20 @@ class Agent:
                 return response.content
 
             # LLM wants to call tools — record its message and execute
+            tool_calls = self._normalize_tool_calls(response.tool_calls)
             self._history.append({
                 "role": "assistant",
                 "content": response.content or "",
-                "tool_calls": response.tool_calls,
+                "tool_calls": tool_calls,
             })
 
-            for tool_call in response.tool_calls:
+            for tool_call in tool_calls:
                 result = self._execute_tool(tool_call)
                 self._history.append({
                     "role": "tool",
                     "content": result,
+                    "tool_call_id": tool_call["id"],
+                    "tool_name": tool_call.get("function", {}).get("name", ""),
                 })
 
         # Safety: if we exhaust tool rounds, return whatever we have
@@ -131,6 +135,17 @@ class Agent:
             messages=messages,
             **kwargs,
         )
+
+    @staticmethod
+    def _normalize_tool_calls(tool_calls: list[dict]) -> list[dict]:
+        """Return copies of the tool calls, each guaranteed to have an 'id'."""
+        normalized = []
+        for tool_call in tool_calls:
+            tool_call = dict(tool_call)
+            if not tool_call.get("id"):
+                tool_call["id"] = f"call_{uuid.uuid4().hex[:24]}"
+            normalized.append(tool_call)
+        return normalized
 
     def _execute_tool(self, tool_call: dict) -> str:
         """Execute a single tool call and return the result string."""
@@ -221,6 +236,13 @@ class Agent:
                             f"history[{i}].tool_calls[{j}] must be a dict, "
                             f"got {type(tc).__name__}"
                         )
+
+            if role == "tool" and "tool_call_id" in msg:
+                if not isinstance(msg["tool_call_id"], str):
+                    raise InvalidHistoryError(
+                        f"history[{i}] 'tool_call_id' must be a str, "
+                        f"got {type(msg['tool_call_id']).__name__}"
+                    )
 
     def __repr__(self):
         tool_names = list(self._tools.keys())
