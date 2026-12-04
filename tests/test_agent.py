@@ -8,8 +8,15 @@ Usage:
 
 import json
 
-from allegro_agent import Agent, FileWriteTool, InvalidHistoryError
+from allegro_agent import (
+    Agent,
+    BaseTool,
+    FileWriteTool,
+    InvalidHistoryError,
+    register_provider,
+)
 from allegro_agent.exceptions import ProviderError
+from allegro_agent.providers.base import BaseProvider, ProviderResponse
 
 
 def test_agent():
@@ -102,6 +109,7 @@ def test_history_validation():
         ("system role rejected", [{"role": "system", "content": "x"}]),
         ("non-str content", [{"role": "user", "content": 42}]),
         ("bad tool_calls type", [{"role": "assistant", "content": "", "tool_calls": "nope"}]),
+        ("non-str tool_call_id", [{"role": "tool", "content": "x", "tool_call_id": 7}]),
     ]
 
     for label, payload in bad_cases:
@@ -120,6 +128,67 @@ def test_history_validation():
         ],
     )
     print("  OK:   valid history accepted")
+    print()
+
+
+def test_tool_call_linking():
+    """Verify each tool result is linked to its call by id. No Ollama needed."""
+    print("=" * 50)
+    print("Testing tool result linking via tool_call_id")
+    print("=" * 50)
+
+    class EchoTool(BaseTool):
+        name = "echo"
+        description = "Echo the given text."
+        parameters = {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        }
+
+        def execute(self, **kwargs) -> str:
+            return kwargs["text"]
+
+    # Scripted provider: two tool calls in one turn (one with a provider id,
+    # one without), then a final answer.
+    responses = [
+        ProviderResponse(
+            content="",
+            model="m",
+            provider="fake",
+            tool_calls=[
+                {"id": "abc", "function": {"name": "echo", "arguments": {"text": "one"}}},
+                {"function": {"name": "echo", "arguments": {"text": "two"}}},
+            ],
+        ),
+        ProviderResponse(content="done", model="m", provider="fake"),
+    ]
+
+    class ScriptedProvider(BaseProvider):
+        def generate(self, messages, **kwargs) -> ProviderResponse:
+            return responses.pop(0)
+
+    register_provider("scripted", ScriptedProvider)
+
+    agent = Agent(model="scripted:m", tools=[EchoTool()])
+    assert agent.run("echo twice") == "done"
+
+    history = agent.history()
+    call_ids = [tc["id"] for tc in history[1]["tool_calls"]]
+    tool_msgs = [m for m in history if m["role"] == "tool"]
+
+    assert call_ids[0] == "abc", "provider-supplied id was not preserved"
+    assert isinstance(call_ids[1], str) and call_ids[1].startswith("call_"), \
+        "missing id was not generated"
+    assert [m["tool_call_id"] for m in tool_msgs] == call_ids, \
+        "tool results are not linked to their calls"
+    assert [m["content"] for m in tool_msgs] == ["one", "two"]
+    assert all(m["tool_name"] == "echo" for m in tool_msgs)
+    print(f"  OK: tool results linked to calls {call_ids}")
+
+    restored = json.loads(json.dumps(history))
+    Agent(model="scripted:m", tools=[EchoTool()], history=restored)
+    print("  OK: linked history resumes")
     print()
 
 
@@ -172,6 +241,7 @@ def test_resume_round_trip():
 
 if __name__ == "__main__":
     test_history_validation()
+    test_tool_call_linking()
     test_agent()
     test_agent_with_tools()
     test_resume_round_trip()
